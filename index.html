@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Prairie Fortress VR</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#a9d6f0;font-family:Georgia,serif}
+canvas{display:block}
+#info{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 8px) 12px;color:#fff;text-shadow:0 1px 4px #000;font-size:14px;pointer-events:none;line-height:1.4}
+</style></head><body>
+<div id="info">Open in the Quest Browser and press ENTER VR. Flat preview: W/S/A/D drive, Space fire, arrows look.</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/webxr/VRButton.js"></script>
+<script>
+const T=THREE,PI=Math.PI,rnd=(a,b)=>a+Math.random()*(b-a),clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),key=(i,j,k)=>i+','+j+','+k;
+const R=250,CS=3,CH=3,Y0=3.4,MI=4,MK=6,MJ=4;
+const angd=(a,b)=>{let d=(a-b)%(2*PI);if(d>PI)d-=2*PI;if(d<-PI)d+=2*PI;return d};
+const rot=(h,x,z)=>[x*Math.cos(h)+z*Math.sin(h),-x*Math.sin(h)+z*Math.cos(h)];
+const M=c=>new T.MeshLambertMaterial({color:c}),Bx=(w,h,d,c)=>new T.Mesh(new T.BoxGeometry(w,h,d),M(c));
+const scene=new T.Scene();scene.background=new T.Color(0xa9d6f0);scene.fog=new T.Fog(0xa9d6f0,150,420);
+const cam=new T.PerspectiveCamera(70,innerWidth/innerHeight,.1,600);
+const ren=new T.WebGLRenderer({antialias:true});ren.setPixelRatio(1);ren.setSize(innerWidth,innerHeight);ren.xr.enabled=true;
+document.body.appendChild(ren.domElement);document.body.appendChild(T.VRButton.createButton(ren));
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+scene.add(new T.HemisphereLight(0xffffff,0x7a9a40,.95));const sun=new T.DirectionalLight(0xfff2cc,.7);sun.position.set(80,150,60);scene.add(sun);
+// terrain (hills and valleys, real-world scale in metres)
+function hgt(x,z){return 6+7*Math.sin(x*.011+1)*Math.cos(z*.01)+3*Math.sin(x*.028+z*.024)+1.5*Math.cos(z*.05-x*.03)}
+const tg=new T.PlaneGeometry(640,640,128,128);tg.rotateX(-PI/2);
+{const ps=tg.attributes.position,cl=[],lo=new T.Color(0x7f9a3f),hi=new T.Color(0xd2b85a),c=new T.Color();
+ for(let i=0;i<ps.count;i++){const y=hgt(ps.getX(i),ps.getZ(i));ps.setY(i,y);c.copy(lo).lerp(hi,clamp((y+2)/18,0,1));cl.push(c.r,c.g,c.b)}
+ tg.setAttribute('color',new T.Float32BufferAttribute(cl,3));tg.computeVertexNormals()}
+scene.add(new T.Mesh(tg,new T.MeshLambertMaterial({vertexColors:true})));
+// rig, controllers, wrist panel
+const rig=new T.Group();rig.add(cam);scene.add(rig);
+const pc=document.createElement('canvas');pc.width=256;pc.height=160;const pt=new T.CanvasTexture(pc);
+const panel=new T.Mesh(new T.PlaneGeometry(.22,.14),new T.MeshBasicMaterial({map:pt}));panel.position.set(0,.09,.02);panel.rotation.x=-1.2;
+const ctl=[0,1].map(i=>{const c=ren.xr.getController(i);rig.add(c);c.userData={};
+ c.addEventListener('connected',e=>{c.userData.hand=e.data.handedness;c.userData.gp=e.data.gamepad;if(e.data.handedness=='left')c.add(panel)});
+ c.addEventListener('disconnected',()=>{c.userData.hand=null;c.userData.gp=null});
+ c.add(new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3(0,0,-40)]),new T.LineBasicMaterial({color:0xffe08a})));return c});
+const keys={};addEventListener('keydown',e=>{keys[e.code]=1;if(e.code=='Space')e.preventDefault()});addEventListener('keyup',e=>keys[e.code]=0);
+let prev={};
+function pad(){const o={ls:[0,0],rs:[0,0],tR:0,tL:0,A:0,B:0,X:0,Y:0},f=b=>b&&b.pressed?1:0;
+ ctl.forEach(c=>{const g=c.userData.gp;if(!g)return;const a=g.axes,b=g.buttons,x=Math.abs(a[2])>.15?a[2]:0,y=Math.abs(a[3])>.15?a[3]:0;
+  if(c.userData.hand=='left'){o.ls=[x,y];o.tL=f(b[0]);o.X=f(b[4]);o.Y=f(b[5])}else{o.rs=[x,y];o.tR=f(b[0]);o.A=f(b[4]);o.B=f(b[5])}});
+ o.kd=[(keys.KeyD?1:0)-(keys.KeyA?1:0),(keys.KeyS?1:0)-(keys.KeyW?1:0)];o.sp=keys.Space?1:0;return o}
+// castles: grid of 3 m cells (wall w, cannon c, ramp r) on real tracked treads
+const PALP=[0xbdb6a6,0xd2ccbb],PAL=[[0x8a8d92,0x9aa0a6],[0x9c4a3a,0xb85c48],[0xc9ad7a,0xd9c08e],[0x5d4a73,0x76609a],[0x3f6b5a,0x55866f]];
+function mkTx(){const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('2d');g.fillStyle='#2b2b2b';g.fillRect(0,0,64,64);g.fillStyle='#666';for(let i=0;i<4;i++)g.fillRect(i*16+2,0,6,64);
+ const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(10,1);return t}
+function mkCell(t,i,j,k){const c={t,i,j,k,hp:t=='w'?40:30,cd:rnd(0,3),dx:0,dz:0};
+ if(t!='w'){if(i&&Math.abs(i)>=Math.abs(k))c.dx=Math.sign(i);else if(k)c.dz=Math.sign(k);else c.dx=1}return c}
+function mkCastle(W,L,cells,pal,player){const g=new T.Group(),stack=new T.Group();g.add(stack);
+ const C={g,stack,W,L,cells,pal,player,x:0,y:0,z:0,h:0,v:0,w:0,cn:[],rp:[],tx:[mkTx(),mkTx()]},pw=(2*W+1)*CS,pl=(2*L+1)*CS;
+ const pl_=Bx(pw,.6,pl,0x6b6b6b);pl_.position.y=Y0-.3;g.add(pl_);
+ [-1,1].forEach((s,q)=>{const t=new T.Mesh(new T.BoxGeometry(3,3.2,pl+1),new T.MeshLambertMaterial({map:C.tx[q]}));t.position.set(s*(pw+3)/2,1.6,0);g.add(t)});
+ scene.add(g);return C}
+function rebuild(C){C.stack.clear();C.cn=[];C.rp=[];
+ C.cells.forEach(c=>{const p=new T.Vector3(c.i*CS,Y0+CH/2+c.j*CH,c.k*CS);
+  if(c.t=='w'){const b=Bx(CS,CH,CS,C.pal[(c.i+c.j+c.k)&1]);b.position.copy(p);C.stack.add(b)}
+  else{const g=new T.Group();g.position.copy(p);g.rotation.y=Math.atan2(c.dx,c.dz);
+   if(c.t=='c'){const bs=Bx(CS,1.4,CS,0x555d66);bs.position.y=-.8;const br=new T.Mesh(new T.CylinderGeometry(.28,.36,3.4,10),M(0x2c3238));br.rotation.x=PI/2;br.position.set(0,-.1,1.4);g.add(bs,br);C.cn.push(c)}
+   else{const sl=Bx(CS,.5,CS+.4,0x8a6a44);sl.position.set(0,-1.2,.2);sl.rotation.x=.25;g.add(sl);C.rp.push(c)}
+   C.stack.add(g)}})}
+function groundY(C){const a=(C.W+.5)*CS+3,b=(C.L+.5)*CS;let y=-99;[[a,b],[-a,b],[a,-b],[-a,-b]].forEach(([x,z])=>{const[r,s]=rot(C.h,x,z);y=Math.max(y,hgt(C.x+r,C.z+s))});return y}
+const cellW=(C,c)=>{const[x,z]=rot(C.h,c.i*CS,c.k*CS);return new T.Vector3(C.x+x,C.y+Y0+CH/2+c.j*CH,C.z+z)};
+const me=mkCastle(1,2,new Map(),PALP,true),cells=me.cells;
+function startCells(){const a=(t,i,j,k)=>cells.set(key(i,j,k),mkCell(t,i,j,k));
+ for(let k=-2;k<=2;k++)[-1,1].forEach(i=>a('w',i,0,k));a('w',0,0,2);a('r',0,0,-2);a('c',-1,1,0);a('c',1,1,0)}
+function genEnemy(){const W=1+(Math.random()*2|0),L=2+(Math.random()*3|0),H=1+(Math.random()*2|0),m=new Map(),a=(t,i,j,k)=>m.set(key(i,j,k),mkCell(t,i,j,k));
+ for(let j=0;j<H;j++)for(let i=-W;i<=W;i++)for(let k=-L;k<=L;k++)if(Math.abs(i)==W||Math.abs(k)==L)a('w',i,j,k);
+ for(let k=-L+1;k<=L-1;k+=2)[-W,W].forEach(i=>{if(Math.random()<.75)a('c',i,H,k)});
+ if(Math.random()<.6)for(let j=H;j<H+2+(Math.random()*2|0);j++)a('w',W,j,L);
+ if(![...m.values()].some(c=>c.t=='c'))a('c',W,H,0);return{W,L,m}}
+// world
+const en=[],tanks=[],bul=[],fx=[],pick=[],trees=[],S={wood:0,steel:0};
+let kills=0,over=false,tool=0,mode='c',myTank=null,wx=0,wz=0,wj=0,fy=0,toastT=0,toastS='',frame=0,spawnT=0;
+const TN=['Fire/Use','Wall','Cannon','Ramp'],COST={w:['wood',5],c:['steel',10],r:['wood',6]};
+const toast=s=>{toastS=s;toastT=4};
+function mkTree(){const g=new T.Group(),a=new T.Mesh(new T.CylinderGeometry(.5,.7,4,7),M(0x6b4423)),b=new T.Mesh(new T.ConeGeometry(3.2,9,8),M(0x2f7a35));a.position.y=2;b.position.y=8.5;g.add(a,b);return g}
+function spawnTree(){const m=mkTree();let x,z,n=0;do{x=rnd(-R,R);z=rnd(-R,R);n++}while(n<20&&Math.hypot(x-me.x,z-me.z)<30);m.position.set(x,hgt(x,z),z);m.rotation.y=rnd(0,6);scene.add(m);trees.push({m,fall:0})}
+function spawnPick(t){const g=new T.Group();
+ if(t=='w')[-.5,.5].forEach(z=>{const l=new T.Mesh(new T.CylinderGeometry(.35,.35,3,8),M(0x8b5a2b));l.rotation.z=PI/2;l.position.z=z;g.add(l)});else{const a=Bx(2.4,.8,1.2,0xaec4d8);g.add(a)}
+ const x=rnd(-R,R),z=rnd(-R,R);g.position.set(x,hgt(x,z)+.6,z);g.rotation.y=rnd(0,6);scene.add(g);pick.push({m:g,t})}
+function drop(x,z,nw,ns){for(let q=0;q<nw+ns;q++){spawnPick(q<nw?'w':'s');const m=pick[pick.length-1].m,a=rnd(0,6.28),r=rnd(3,16),px=clamp(x+Math.cos(a)*r,-R,R),pz=clamp(z+Math.sin(a)*r,-R,R);m.position.set(px,hgt(px,pz)+.6,pz)}}
+function boom(x,y,z,c,s){const m=new T.Mesh(new T.SphereGeometry(1,10,10),new T.MeshBasicMaterial({color:c,transparent:true,opacity:.8}));m.position.set(x,y,z);scene.add(m);fx.push({m,life:.5,s:s||1})}
+function shootBall(x,y,z,dx,dz,dy,d,own){const s=140,el=.5*Math.asin(clamp(9.8*d/(s*s),0,1))+Math.atan(dy/Math.max(d,1))+rnd(-.01,.01),a=Math.atan2(dx,dz)+rnd(-.02,.02),ch=Math.cos(el);
+ const m=new T.Mesh(new T.SphereGeometry(.4,8,8),M(0x222222));m.position.set(x,y,z);scene.add(m);bul.push({m,vx:Math.sin(a)*ch*s,vy:Math.sin(el)*s,vz:Math.cos(a)*ch*s,life:6,own,dmg:14})}
+function nearest(x,z){let b=null,bd=1e9;en.forEach(e=>{const d=Math.hypot(e.x-x,e.z-z);if(d<bd){bd=d;b=e}});return b?{x:b.x,y:b.y+6,z:b.z}:null}
+function volley(C,c,tg,need){const[mx,mz]=rot(C.h,c.i*CS+c.dx*3.2,c.k*CS+c.dz*3.2),my=C.y+Y0+CH/2+c.j*CH-.1,x=C.x+mx,z=C.z+mz,[wdx,wdz]=rot(C.h,c.dx,c.dz);
+ let dx=wdx,dz=wdz,dy=0,d=60,aimed=false;
+ if(tg){const tx=tg.x-x,tz=tg.z-z,td=Math.hypot(tx,tz);if(td<130&&Math.abs(angd(Math.atan2(tx,tz),Math.atan2(wdx,wdz)))<.6){dx=tx;dz=tz;d=td;dy=tg.y-my;aimed=true}}
+ if(need&&!aimed)return false;shootBall(x,my,z,dx,dz,dy,d,C.player?'p':'e');boom(x,my,z,0xffe08a,.8);return true}
+function mkTank(){const g=new T.Group(),hu=Bx(3.4,1.1,6.4,0x4d5a3a),tu=Bx(2.3,.9,2.6,0x56653f),gn=new T.Mesh(new T.CylinderGeometry(.13,.15,4,8),M(0x2c2c2c));
+ hu.position.y=1.1;tu.position.set(0,2.05,-.3);gn.rotation.x=PI/2;gn.position.set(0,2.1,2.6);[-1,1].forEach(s=>{const t=Bx(.95,1.1,7,0x222);t.position.set(s*1.9,.55,0);g.add(t)});g.add(hu,tu,gn);return g}
+function deploy(c){if(tanks.length>=6)return toast('Max 6 tanks');if(S.steel<8)return toast('Tank needs 8 steel');S.steel-=8;
+ const[mx,mz]=rot(me.h,c.i*CS+c.dx*8,c.k*CS+c.dz*8),[wdx,wdz]=rot(me.h,c.dx,c.dz),g=mkTank();scene.add(g);
+ tanks.push({g,x:me.x+mx,z:me.z+mz,y:0,h:Math.atan2(wdx,wdz),v:0,hp:60,cd:2});toast('Tank deployed! Point at it and pull trigger to drive')}
+function tankFire(t,tg){const x=t.x+Math.sin(t.h)*4.6,z=t.z+Math.cos(t.h)*4.6,y=t.y+2.1;let dx=Math.sin(t.h),dz=Math.cos(t.h),dy=0,d=80;
+ if(tg){const tx=tg.x-x,tz=tg.z-z;if(Math.abs(angd(Math.atan2(tx,tz),t.h))<.6&&Math.hypot(tx,tz)<140){dx=tx;dz=tz;d=Math.hypot(tx,tz);dy=tg.y-y}}
+ shootBall(x,y,z,dx,dz,dy,d,'p');boom(x,y,z,0xffe08a,.6);t.cd=3}
+function spawnEnemy(){const g=genEnemy(),C=mkCastle(g.W,g.L,g.m,PAL[Math.random()*PAL.length|0],false);let x,z,n=0;
+ do{x=rnd(-R+20,R-20);z=rnd(-R+20,R-20);n++}while(n<40&&(Math.hypot(x-me.x,z-me.z)<110||en.some(e=>Math.hypot(e.x-x,e.z-z)<90));
+ C.x=x;C.z=z;C.h=rnd(0,6.28);C.n0=C.cells.size;rebuild(C);en.push(C)}
+function reset(){[...pick,...trees,...fx].forEach(o=>scene.remove(o.m));en.forEach(e=>scene.remove(e.g));tanks.forEach(t=>scene.remove(t.g));bul.forEach(b=>scene.remove(b.m));
+ pick.length=trees.length=fx.length=en.length=tanks.length=bul.length=0;cells.clear();startCells();Object.assign(me,{x:0,z:0,h:0,v:0,w:0});rebuild(me);
+ S.wood=20;S.steel=10;kills=0;over=false;mode='c';myTank=null;me.g.add(rig);rig.rotation.set(0,0,0);wx=wz=wj=0;tool=0;spawnT=0;
+ for(let i=0;i<28;i++)spawnTree();for(let i=0;i<22;i++)spawnPick('w');for(let i=0;i<12;i++)spawnPick('s');toast('Walk inside. A button changes tool. Point + trigger.')}
+const okAt=(x,z,j)=>{const i=Math.round(x/CS),k=Math.round(z/CS);if(cells.has(key(i,j,k)))return false;if(j==0)return Math.abs(i)<=1&&Math.abs(k)<=2;const b=cells.get(key(i,j-1,k));return !!b&&b.t=='w'};
+const rayOf=o=>{const p=new T.Vector3(),d=new T.Vector3(0,0,-1);o.getWorldPosition(p);d.applyQuaternion(o.getWorldQuaternion(new T.Quaternion()));return{p,d}};
+const rd=(q,r)=>{const v=q.clone().sub(r.p),a=v.dot(r.d);return a<0?99:v.addScaledVector(r.d,-a).length()};
+function candidates(){const out=[],seen=new Set();
+ cells.forEach(c=>[[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]].forEach(([a,b,d])=>{const i=c.i+a,j=c.j+b,k=c.k+d,kk=key(i,j,k);
+  if(seen.has(kk)||cells.has(kk)||j<0||j>MJ||Math.abs(i)>MI||Math.abs(k)>MK||(i==Math.round(wx/CS)&&k==Math.round(wz/CS)&&j==wj))return;seen.add(kk);out.push({i,j,k})}));return out}
+const ghost=new T.Mesh(new T.BoxGeometry(CS,CH,CS),new T.MeshBasicMaterial({color:0x66ff88,transparent:true,opacity:.4,depthTest:false}));ghost.renderOrder=5;ghost.visible=false;me.g.add(ghost);
+function place(t,c){const[r,n]=COST[t];if(S[r]<n)return toast('Not enough '+r);S[r]-=n;cells.set(key(c.i,c.j,c.k),mkCell(t,c.i,c.j,c.k));rebuild(me);toast('Built!')}
+function hitC(C,b){const p=b.m.position,dx=p.x-C.x,dz=p.z-C.z;if(dx*dx+dz*dz>1600)return false;
+ const lx=dx*Math.cos(C.h)-dz*Math.sin(C.h),lz=dx*Math.sin(C.h)+dz*Math.cos(C.h),c=C.cells.get(key(Math.round(lx/CS),Math.floor((p.y-C.y-Y0)/CH),Math.round(lz/CS)));
+ if(!c)return false;c.hp-=b.dmg;boom(p.x,p.y,p.z,0xff9933,1.2);if(c.hp<=0){C.cells.delete(key(c.i,c.j,c.k));rebuild(C);boom(p.x,p.y,p.z,0xff5522,2.5)}return true}
+const inFoot=(C,x,z,m)=>{const dx=x-C.x,dz=z-C.z,lx=dx*Math.cos(C.h)-dz*Math.sin(C.h),lz=dx*Math.sin(C.h)+dz*Math.cos(C.h);return Math.abs(lx)<(C.W+.5)*CS+3+m&&Math.abs(lz)<(C.L+.5)*CS+m};
+function exitTank(){mode='c';me.g.add(rig);rig.rotation.set(0,0,0);myTank=null}
+function drawPanel(){const g=pc.getContext('2d'),L=[`Tool: ${TN[tool]}${mode=='t'?'  (in tank)':''}`,`Wood ${S.wood}   Steel ${S.steel}`,`Blocks ${cells.size}  Cannons ${me.cn.length}  Tanks ${tanks.length}`,`Kills ${kills}  Castle ${Math.abs(me.v).toFixed(1)} m/s`,toastT>0?toastS:''];
+ g.fillStyle='rgba(30,22,14,.88)';g.fillRect(0,0,256,160);g.fillStyle='#fff';g.font='bold 15px Georgia';L.forEach((t,i)=>g.fillText(t,8,24+i*30));pt.needsUpdate=true;
+ if(!ren.xr.isPresenting)document.getElementById('info').textContent=L.join('  |  ')}
+// main loop
+const clock=new T.Clock(),vd=new T.Vector3();
+reset();
+function tick(){const dt=Math.min(clock.getDelta(),.05),pd=pad(),E=n=>pd[n]&&!prev[n],trig=E('tR')||E('tL');frame++;toastT-=dt;
+ if(!ren.xr.isPresenting){cam.position.set(0,1.7,0);cam.rotation.set(0,PI+fy,0);if(keys.ArrowLeft)fy+=dt;if(keys.ArrowRight)fy-=dt}
+ if(over){if(trig||E('sp'))reset()}
+ else{
+  const nearE=nearest(me.x,me.z);
+  if(mode=='c'){
+   if(E('A'))tool=(tool+1)%4;
+   const dr=(pd.rs[0]||pd.rs[1])?pd.rs:pd.kd,th=-dr[1];
+   me.v+=((th>0?th*.9:th*.45)-me.v)*Math.min(1,dt*.5);me.w=-dr[0]*.07;me.h+=me.w*dt;
+   if(pd.ls[0]||pd.ls[1]){cam.getWorldDirection(vd);const lx=vd.x*Math.cos(me.h)-vd.z*Math.sin(me.h),lz=vd.x*Math.sin(me.h)+vd.z*Math.cos(me.h),n=Math.hypot(lx,lz)||1,fx_=lx/n,fz_=lz/n,mv=-pd.ls[1]*1.6*dt,sd=pd.ls[0]*1.6*dt,nx=wx+fx_*mv-fz_*sd,nz=wz+fz_*mv+fx_*sd;
+    if(okAt(nx,nz,wj)){wx=nx;wz=nz}else if(okAt(nx,wz,wj))wx=nx;else if(okAt(wx,nz,wj))wz=nz}
+   const nb=[[CS,0],[-CS,0],[0,CS],[0,-CS]];
+   if(E('Y')){const n=nb.find(([a,b])=>okAt(wx+a,wz+b,wj+1));if(n){wx+=n[0];wz+=n[1];wj++}}
+   if(E('X')&&wj>0){const n=nb.find(([a,b])=>okAt(wx+a,wz+b,wj-1));if(n){wx+=n[0];wz+=n[1];wj--}}
+   while(wj>0&&!okAt(wx,wz,wj))wj--;if(!okAt(wx,wz,wj)){wx=wz=wj=0}
+   rig.position.set(wx,Y0+wj*CH,wz);
+   const rc=ctl.find(c=>c.userData.hand=='right'),ray=rayOf(rc||cam);let cur=null;
+   if(tool>0){let bd=2.4;candidates().forEach(c=>{const d=rd(cellW(me,c),ray);if(d<bd){bd=d;cur=c}})}
+   ghost.visible=!!cur;if(cur)ghost.position.set(cur.i*CS,Y0+CH/2+cur.j*CH,cur.k*CS);
+   if(trig){if(tool>0){if(cur)place(['','w','c','r'][tool],cur)}
+    else{let best=null,bd=3.5;me.cn.forEach(c=>{const d=rd(cellW(me,c),ray);if(d<bd){bd=d;best={k:'c',c}}});me.rp.forEach(c=>{const d=rd(cellW(me,c),ray);if(d<bd){bd=d;best={k:'r',c}}});
+     tanks.forEach(q=>{const d=rd(new T.Vector3(q.x,q.y+1.5,q.z),ray);if(d<bd){bd=d;best={k:'t',q}}});
+     if(best){if(best.k=='c'){if(best.c.cd<=0){volley(me,best.c,nearE,false);best.c.cd=3}else toast('Reloading '+best.c.cd.toFixed(1)+'s')}else if(best.k=='r')deploy(best.c);else{myTank=best.q;mode='t';myTank.g.add(rig);rig.position.set(0,1.2,-.3);rig.rotation.set(0,0,0);ghost.visible=false;toast('In tank. Left stick drives, trigger fires, B/Y exits')}}}}
+   if(E('sp')){const c=me.cn.find(c=>c.cd<=0);if(c){volley(me,c,nearE,false);c.cd=3}}
+  }else{
+   const q=myTank,dr=(pd.ls[0]||pd.ls[1])?pd.ls:pd.kd;q.v+=(-dr[1]*12-q.v)*Math.min(1,dt*2);q.h+=-dr[0]*.9*dt;
+   if((trig||E('sp'))&&q.cd<=0)tankFire(q,nearest(q.x,q.z));
+   if(E('B')||E('Y'))exitTank()}
+  // castle placement and movement
+  me.x=clamp(me.x+Math.sin(me.h)*me.v*dt,-R,R);me.z=clamp(me.z+Math.cos(me.h)*me.v*dt,-R,R);
+  me.cn.forEach(c=>c.cd-=dt);
+  // tanks
+  for(let i=tanks.length-1;i>=0;i--){const q=tanks[i];q.cd-=dt;
+   if(q.hp<=0){if(q===myTank)exitTank();scene.remove(q.g);tanks.splice(i,1);boom(q.x,q.y+1.5,q.z,0xff5522,2);continue}
+   if(q!==myTank){const tg=nearest(q.x,q.z);let sp=0;
+    if(tg){const dx=tg.x-q.x,dz=tg.z-q.z,d=Math.hypot(dx,dz),df=angd(Math.atan2(dx,dz),q.h);q.h+=clamp(df,-.9*dt,.9*dt);sp=d>55?10:0;if(Math.abs(df)<.12&&d<120&&q.cd<=0)tankFire(q,tg)}
+    q.v+=(sp-q.v)*Math.min(1,dt*2)}
+   q.x=clamp(q.x+Math.sin(q.h)*q.v*dt,-R,R);q.z=clamp(q.z+Math.cos(q.h)*q.v*dt,-R,R);q.y=hgt(q.x,q.z);q.g.position.set(q.x,q.y,q.z);q.g.rotation.y=q.h}
+  // enemy castles: close in, turn broadside, fire cannons
+  const tgt={x:me.x,y:me.y+6,z:me.z};
+  for(let i=en.length-1;i>=0;i--){const C=en[i],dx=me.x-C.x,dz=me.z-C.z,d=Math.hypot(dx,dz),b=Math.atan2(dx,dz);let want=b;
+   if(d<75){const a=b+PI/2,c=b-PI/2;want=Math.abs(angd(a,C.h))<Math.abs(angd(c,C.h))?a:c}
+   const df=angd(want,C.h);C.w=clamp(df,-.07,.07);C.h+=C.w*dt;C.v+=((d>45?.8:d<28?-.4:.15)-C.v)*dt*.5;
+   C.x=clamp(C.x+Math.sin(C.h)*C.v*dt,-R,R);C.z=clamp(C.z+Math.cos(C.h)*C.v*dt,-R,R);
+   C.cn.forEach(c=>{c.cd-=dt;if(c.cd<=0&&volley(C,c,tgt,true))c.cd=3+rnd(0,1.5)});
+   if(!C.cn.length||C.cells.size<C.n0*.35){scene.remove(C.g);en.splice(i,1);kills++;boom(C.x,C.y+6,C.z,0xff5522,5);boom(C.x,C.y+10,C.z,0xffcc33,4);
+    drop(C.x,C.z,14+(C.n0>>2),8+(C.n0>>3));toast('Enemy castle sunk! Loot dropped')}}
+  spawnT-=dt;if(en.length<(kills>3?3:2)&&spawnT<=0){spawnEnemy();spawnT=15}
+  // pickups and trees: castle or tanks can collect
+  const cols=[...tanks.map(q=>[q.x,q.z])];
+  for(let i=pick.length-1;i>=0;i--){const p=pick[i],x=p.m.position.x,z=p.m.position.z;
+   if(inFoot(me,x,z,1)||cols.some(([a,b])=>Math.hypot(a-x,b-z)<5)){scene.remove(p.m);pick.splice(i,1);S[p.t=='w'?'wood':'steel']++}}
+  for(let i=trees.length-1;i>=0;i--){const tr=trees[i],p=tr.m.position;
+   if(tr.fall>0){tr.fall+=dt*1.5;tr.m.rotation.z=Math.min(tr.fall,1)*1.45;if(tr.fall>1.8){scene.remove(tr.m);trees.splice(i,1)}}
+   else if(inFoot(me,p.x,p.z,1)||cols.some(([a,b])=>Math.hypot(a-p.x,b-p.z)<4.5)){tr.fall=.01;S.wood+=3;toast('Ran over a tree: +3 wood')}}
+  if(trees.length<28)spawnTree();
+  // cannonballs fall under gravity and break castle blocks
+  for(let i=bul.length-1;i>=0;i--){const b=bul[i],p=b.m.position;b.vy-=9.8*dt;p.x+=b.vx*dt;p.y+=b.vy*dt;p.z+=b.vz*dt;b.life-=dt;let dead=b.life<=0;
+   if(p.y<hgt(p.x,p.z)){dead=true;boom(p.x,p.y+.5,p.z,0x8a6a44,1)}
+   if(!dead){if(b.own=='p'){for(const C of en)if(hitC(C,b)){dead=true;break}}
+    else if(hitC(me,b))dead=true;else for(const q of tanks)if(Math.hypot(q.x-p.x,q.z-p.z)<3&&Math.abs(p.y-q.y-1.5)<2.5){q.hp-=25;dead=true;boom(p.x,p.y,p.z,0xff5522,1.5);break}}
+   if(dead){scene.remove(b.m);bul.splice(i,1)}}
+  if(cells.size<=2){over=true;toast('CASTLE LOST. Pull trigger to rebuild')}
+ }
+ for(let i=fx.length-1;i>=0;i--){const f=fx[i];f.life-=dt;f.m.scale.setScalar((.5+(.5-f.life)*6)*f.s);f.m.material.opacity=Math.max(0,f.life*1.6);if(f.life<=0){scene.remove(f.m);fx.splice(i,1)}}
+ // positions and animated treads
+ [me,...en].forEach(C=>{C.y=groundY(C);C.g.position.set(C.x,C.y,C.z);C.g.rotation.y=C.h;const k=10/((2*C.L+1)*CS+1),a=C.v*dt,b=C.w*6*dt;C.tx[0].offset.x+=(a-b)*k;C.tx[1].offset.x-=(a+b)*k});
+ if(frame%8==0)drawPanel();
+ prev=pd;ren.render(scene,cam)}
+ren.setAnimationLoop(tick);
+</script></body></html>
